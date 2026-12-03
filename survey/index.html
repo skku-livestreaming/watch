@@ -1517,7 +1517,8 @@ async function viewEnd(){
   const url = {screened: C.REDIRECTS.screenedOut, attention: C.REDIRECTS.attentionFail, novote: C.REDIRECTS.noVote, full: C.REDIRECTS.full}[r];
   const title = T.endTitles[r] || '';
   paper('', spinner());
-  const saved = await flushWithin(SAVE_WAIT_MS);
+  // 투표 안 함 종료는 방송 기록 저장과 종료 저장이 차례로 나가서 6초를 넘기기 쉬움 → 완료 화면처럼 12초까지 기다림
+  const saved = await flushWithin(SAVE_WAIT_MS * 2);
   if (version !== viewVersion) return;
   if (!saved || Object.keys(S.pending).length) return saveRetry(viewEnd);
   if (url) return redirectTo(url, msg, title || ' ');
