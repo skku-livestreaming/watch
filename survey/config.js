@@ -722,6 +722,8 @@ window.SURVEY_CONFIG = {
     screenedMsg: 'Thank you. Unfortunately you are not eligible for this study. Redirecting you to CloudResearch…',
     attentionMsg: 'Thank you. Unfortunately, your responses did not meet the study\'s quality requirements.',
     noVoteMsg: 'Thank you for watching. Because you did not vote in the poll during the live stream, the study ends here. You will receive a partial payment of {{novote_pay}} for your time. Redirecting you to CloudResearch…',
+    // 답(Yes/No)만 고르고 확신도·제출을 마치지 못한 채 투표가 닫힌 경우 (t1_unsubmitted_choice가 있음)
+    noVoteUnsubmittedMsg: 'Thank you for watching. You chose an answer in the poll during the live stream, but your vote was not submitted before the poll closed, so the study ends here. You will receive a partial payment of {{novote_pay}} for your time. Redirecting you to CloudResearch…',
     fullMsg: 'This study is now full. Thank you for your interest.',
     returnStream: 'It looks like you have not finished the stream yet. Click below to go back to it.',
     returnStreamBtn: 'Return to the stream',

@@ -1466,10 +1466,10 @@ function doneCard(title, body, icon){
   app.innerHTML = `<div class="page"><section class="card done">${icon ? CHECK_ICON : ''}${title ? `<h1>${title}</h1>` : ''}${body}</section></div>`;
   return app.firstElementChild;
 }
-function redirectTo(url, msg, title){
+function redirectTo(url, msg, title, delayMs){
   if (PILOT) return doneCard('Storage test ended',`<p>${esc(msg || '')}</p><p>No Connect completion was sent.</p>`,false);
   const el = doneCard(title || T.doneTitle, `<p>${msg}</p><p class="note"><a href="${esc(url)}">${T.redirectLink}</a></p>`, !title);
-  if (!DEBUG) setTimeout(() => location.replace(url), 1200);
+  if (!DEBUG) setTimeout(() => location.replace(url), delayMs || 1200);
   return el;
 }
 async function viewDone(){
@@ -1512,7 +1512,8 @@ function end(reason){
 async function viewEnd(){
   const version = viewVersion;
   const r = S.meta.end_reason;
-  const msg = {screened: T.screenedMsg, attention: T.attentionMsg, novote: interp(T.noVoteMsg || ''), full: T.fullMsg, mobile: T.mobileBlocked, declined: T.declinedMsg,
+  const noVoteText = S.meta.t1_unsubmitted_choice && T.noVoteUnsubmittedMsg ? T.noVoteUnsubmittedMsg : T.noVoteMsg;
+  const msg = {screened: T.screenedMsg, attention: T.attentionMsg, novote: interp(noVoteText || ''), full: T.fullMsg, mobile: T.mobileBlocked, declined: T.declinedMsg,
     technical:'The stream could not be played. Please return to the recruitment platform and contact the researcher.'}[r] || '';
   const url = {screened: C.REDIRECTS.screenedOut, attention: C.REDIRECTS.attentionFail, novote: C.REDIRECTS.noVote, full: C.REDIRECTS.full}[r];
   const title = T.endTitles[r] || '';
@@ -1521,7 +1522,8 @@ async function viewEnd(){
   const saved = await flushWithin(SAVE_WAIT_MS * 2);
   if (version !== viewVersion) return;
   if (!saved || Object.keys(S.pending).length) return saveRetry(viewEnd);
-  if (url) return redirectTo(url, msg, title || ' ');
+  // 종료 안내는 왜 끝났는지 읽을 수 있게 8초 보여준 뒤 넘어감 (완료 화면은 지금처럼 1.2초)
+  if (url) return redirectTo(url, msg, title || ' ', 8000);
   doneCard(title, `<p>${msg}</p>`, false);
 }
 function saveRetry(retry){
