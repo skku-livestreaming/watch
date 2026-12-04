@@ -12,6 +12,9 @@ window.SURVEY_CONFIG = {
   // 참가자 진행을 허용합니다. 완료 URL/코드 등 필수 설정 검사는 별도로 적용됩니다.
   PARTICIPANT_OPEN: true,
   ASSET_VERSION: '2026-11-23-completion-status-v1',
+  // true면 동의서 전에 조건을 먼저 배정받고, 동의서 본문의 swap[조건] 문장을 그 조건에 맞춰 바꿔 보여 줌 (12/4~)
+  // false면 원래대로 동의서·방송 전 안내 뒤에 배정 (모두 같은 동의서)
+  ASSIGN_BEFORE_CONSENT: true,
 
   // 자극물 주소. 끝에 ?c=셀코드&panel_id=참가자ID 가 자동으로 붙습니다.
   // 현재 설문과 같은 사이트의 상위 폴더에서 방송을 띄웁니다. 로컬 확인도 같은 경로를 사용합니다.
@@ -119,7 +122,12 @@ window.SURVEY_CONFIG = {
         <p><b>2. Procedures</b><br>If you agree to participate, you will join a live stream. While watching, you may use the chat, like, and subscribe features only if you wish. You will then respond to a survey. Due to the nature of this study, some details will be explained in a debriefing after your participation. The entire study will take about 10 minutes. Please follow the instructions shown during the live stream. If you do not follow them, your participation may end after the stream and you will receive a partial payment of $0.78 for your time.
         The survey includes an attention-check question that asks you to select a specific answer to confirm that you are reading the questions carefully. Responses that do not pass this check may be excluded from the analysis.</p>
         <p><b>3. Benefits of Participation</b><br>You will not receive any direct benefit from participating in this study. The knowledge gained from this study may be published in academic papers so that it is available to everyone, and the results of the study may develop into commercial value, such as royalties, in the future. However, such future benefits will not be provided directly to you.</p>
-        <p><b>4. Confidentiality of Personal Information</b><br>This study does not collect directly identifying information, such as your name, contact information, address, or email address, or any sensitive information. The information collected in this study includes your CloudResearch participant ID, demographic information (gender, year of birth, education, and employment status), your survey responses, and records of your activity while watching the broadcast (your responses during the stream, chat messages you type, likes, and whether you subscribed). Your CloudResearch participant ID will be used only to confirm compensation and to process requests to delete your data, and it will be stored separately from the analysis data. The collected data will be kept for 3 years after the study ends and then destroyed.</p>` },
+        <p><b>4. Confidentiality of Personal Information</b><br>This study does not collect directly identifying information, such as your name, contact information, address, or email address, or any sensitive information. The information collected in this study includes your CloudResearch participant ID, demographic information (gender, year of birth, education, and employment status), your survey responses, and records of your activity while watching the broadcast (your responses during the stream, chat messages you type, likes, and whether you subscribed). Your CloudResearch participant ID will be used only to confirm compensation and to process requests to delete your data, and it will be stored separately from the analysis data. The collected data will be kept for 3 years after the study ends and then destroyed.</p>`,
+        // 사람 셀 배정자만 배경 첫 문장에서 AI를 뺀 문장으로 봄 (ASSIGN_BEFORE_CONSENT: true일 때). [원래 문장, 바꿀 문장], 원래 문장은 위 본문과 글자 하나까지 같아야 함
+        swap: { human: [[
+          'AI viewers, which are labeled as AI, have recently begun to participate in the chat on live-streaming platforms.',
+          'Viewers participate in the chat on live-streaming platforms.'
+        ]] } },
       { choice: {
         id: 'consent_pi',
         text: '* Consent to the collection of personal information (please check one)',
