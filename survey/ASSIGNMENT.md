@@ -41,6 +41,26 @@ where study_id = 'livestream-ai-chat-2026';
 
 **이미 실제 참가자를 시트에서 배정한 적이 있다면**, 먼저 기존 PID·셀·상태·배정 시각을 `study_assignments`로 이관하고 일치 여부를 검증해야 합니다. 빈 배정 DB로 전환하면 기존 참가자가 새 조건을 받을 수 있습니다. 현재 저장소는 아직 실제 설문 API를 설정하지 않았고 모집도 닫아 둔 상태입니다.
 
+## 조건별 동의서 문구 (2026-12-04~)
+
+설문 `ASSIGN_BEFORE_CONSENT: true`면 동의서를 띄우기 전에 `assign`을 먼저 불러 조건만 받아 둡니다. 동의서 본문의 `swap[조건]`에 적힌 문장만 그 조건에 맞게 바꿔 보여 주고, 나머지 글자는 같습니다. 지금은 사람 셀만 배경 첫 문장이 `Viewers participate in the chat on live-streaming platforms.`로 바뀌고 AI·혼합 셀은 원래 문장을 봅니다.
+
+- 응답 저장, `assigned` 상태 기록, 배정 정보 저장은 원래대로 방송 전 안내 뒤 배정 단계에서 합니다. 서버는 같은 ID에 같은 배정을 돌려주므로 조건은 바뀌지 않습니다.
+- 응답 시트 `consent_text` 열: `human`(바뀐 문장), `default`(원래 문장). 빈칸이면 이 기능 전에 참여한 사람입니다.
+- 동의서 전에 배정 기록이 생기므로 `assign_at`이 `consent_at`보다 앞섭니다. 동의서에서 나간 사람도 `in_progress_minutes` 동안 자리를 차지했다가 빠집니다.
+- `false`로 두면 예전처럼 모두 같은 동의서를 보고 방송 전 안내 뒤에 배정합니다.
+
+셀을 잠시 닫았다 여는 순차 모집은 `study_cells.enabled`로 합니다. 닫힌 셀에는 새로 배정하지 않고, 이미 배정된 사람은 그대로 돌려받습니다.
+
+```sql
+-- 사람 셀 닫고 AI·혼합만 모집
+update public.study_cells set enabled = (group_name <> 'human') where study_id = 'livestream-ai-chat-2026';
+-- 사람 셀만 모집
+update public.study_cells set enabled = (group_name = 'human') where study_id = 'livestream-ai-chat-2026';
+-- 9개 셀 모두 다시 열기
+update public.study_cells set enabled = true where study_id = 'livestream-ai-chat-2026';
+```
+
 ## 함수와 기록
 
 | 함수 | 용도 |
