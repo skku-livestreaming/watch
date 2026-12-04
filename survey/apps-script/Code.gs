@@ -17,6 +17,9 @@
 const SH_ASSIGN = 'assignments';
 const SH_RESP = 'responses';
 const SH_LOG = 'log';
+const SHEET_LOCK_WAIT_MS = 5000;
+const SUPABASE_TIMEOUT_SECONDS = 15;
+const BACKEND_VERSION = '2026-12-04-durable-v1';
 
 const ASSIGN_HEADERS = [
   'pid', 'cell', 'group', 'cong', 'code', 'status',
@@ -49,7 +52,9 @@ const KEEP_ON_WITHDRAW = [
 function doGet() {
   return json_({
     ok: true,
-    msg: 'survey backend is running'
+    msg: 'survey backend is running',
+    version: BACKEND_VERSION,
+    durable_responses: durableResponsesEnabled_()
   });
 }
 
@@ -66,12 +71,9 @@ function doPost(e) {
     return json_({ ok: false, error: 'bad pid' });
   }
 
-  const lock = LockService.getScriptLock();
-
-  if (!lock.tryLock(25000)) {
-    return json_({ ok: false, error: 'busy' });
-  }
-
+  const started = Date.now();
+  const action = ['assign', 'save', 'get'].includes(req.action) ? req.action : 'unknown';
+  trace_(action, 'start', started);
   try {
     if (req.action === 'assign') return json_(assign_(req));
     if (req.action === 'save') return json_(save_(req));
@@ -79,16 +81,52 @@ function doPost(e) {
 
     return json_({ ok: false, error: 'unknown action' });
   } catch (err) {
-    try {
-      log_(req.pid, 'error', {
-        action: req.action,
-        error: String(err)
-      });
-    } catch (e2) {}
+    // Diagnostics must not wait on the same spreadsheet that may be failing.
+    trace_(action, err.code === 'busy' ? 'busy' : 'error', started);
+    return json_({ ok: false, error: err.code === 'busy' ? 'busy' : String(err) });
+  } finally {
+    trace_(action, 'end', started);
+  }
+}
 
-    return json_({ ok: false, error: String(err) });
+// No participant IDs, answers, credentials or request URLs in execution logs.
+function trace_(stage, event, started) {
+  console.log(JSON.stringify({ component: 'survey_backend', stage: stage,
+    event: event, elapsed_ms: Date.now() - started }));
+}
+
+function durableResponsesEnabled_() {
+  return PropertiesService.getScriptProperties().getProperty('DURABLE_RESPONSES') === 'true';
+}
+
+function saveDurableResponse_(req) {
+  const result = assignmentRpc_('record_survey_response', {
+    p_pid:String(req.pid), p_data:req.data || {}, p_action:'save'
+  });
+  if (!result || result.ok !== true || !result.event_id || typeof result.status !== 'string')
+    throw new Error('The database has not confirmed response storage.');
+  return {ok:true, status:result.status};
+}
+
+function withSheetLock_(stage, work) {
+  const started = Date.now();
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(SHEET_LOCK_WAIT_MS)) {
+    trace_(stage, 'lock_busy', started);
+    const err = new Error('busy');
+    err.code = 'busy';
+    throw err;
+  }
+  trace_(stage, 'lock_acquired', started);
+  const acquired = Date.now();
+  try {
+    const result = work();
+    // Commit cached sheet writes before another execution acquires the lock.
+    SpreadsheetApp.flush();
+    return result;
   } finally {
     lock.releaseLock();
+    trace_(stage, 'lock_released', acquired);
   }
 }
 
@@ -121,7 +159,8 @@ function supabaseRequest_(path, method, body) {
   const options = {
     method: method || 'get',
     headers: headers,
-    muteHttpExceptions: true
+    muteHttpExceptions: true,
+    timeoutSeconds: SUPABASE_TIMEOUT_SECONDS
   };
 
   if (body !== undefined) {
@@ -129,7 +168,18 @@ function supabaseRequest_(path, method, body) {
     options.payload = JSON.stringify(body);
   }
 
-  const r = UrlFetchApp.fetch(base + '/rest/v1/' + path, options);
+  const started = Date.now();
+  const stage = 'supabase:' + path.split('?')[0];
+  trace_(stage, 'start', started);
+  let r;
+  try {
+    r = UrlFetchApp.fetch(base + '/rest/v1/' + path, options);
+  } catch (err) {
+    trace_(stage, 'error', started);
+    // UrlFetch exceptions can contain the full URL; return a safe message.
+    throw new Error('Supabase request failed or timed out.');
+  }
+  trace_(stage, 'end', started);
 
   if (r.getResponseCode() < 200 || r.getResponseCode() >= 300) {
     throw new Error(
@@ -161,6 +211,18 @@ function assignmentRpc_(name, body) {
 
 function mirrorAssignment_(pid, result) {
   if (!result.found || !result.cell) return;
+
+  if (durableResponsesEnabled_()) {
+    assignmentRpc_('record_survey_response', {p_pid:pid, p_data:{}, p_action:'mirror'});
+    return;
+  }
+
+  return withSheetLock_('assignment_mirror', () => {
+    if (!durableResponsesEnabled_()) mirrorAssignmentLocked_(pid, result);
+  });
+}
+
+function mirrorAssignmentLocked_(pid, result) {
 
   const c = result.cell;
 
@@ -201,6 +263,17 @@ function mirrorAssignment_(pid, result) {
   const previous = found < 0
     ? []
     : sh.getRange(r, 1, 1, headers.length).getValues()[0];
+
+  // RPCs now run concurrently. A late response must not roll back a newer mirror.
+  if (found >= 0) {
+    const oldTime = Date.parse(previous[headers.indexOf('updated_at')]);
+    const newTime = Date.parse(result.updated_at);
+    const oldStatus = previous[headers.indexOf('status')];
+    const rank = { consented: 1, assigned: 2, stimulus: 3, returned: 4, complete: 5 };
+    if (oldTime > newTime || (oldTime === newTime &&
+        (oldStatus === 'withdrawn' ||
+         (rank[oldStatus] && rank[result.status] && rank[oldStatus] > rank[result.status])))) return;
+  }
 
   const record = {
     pid: pid,
@@ -257,9 +330,20 @@ function get_(req) {
 /* ───────── 응답 저장 ───────── */
 
 function save_(req) {
+  if (durableResponsesEnabled_()) return saveDurableResponse_(req);
+  const saved = withSheetLock_('response_save', () => durableResponsesEnabled_()
+    ? {durable:true} : saveResponseLocked_(req));
+  if (saved.durable) return saveDurableResponse_(req);
+  // Remote calls may stall; never hold the shared sheet lock while waiting.
+  // A failure still reaches the client, whose existing queue retries the save.
+  if (saved.sync_status) setStatus_(String(req.pid), saved.sync_status);
+  return { ok: true, status: saved.status };
+}
+
+function saveResponseLocked_(req, durable) {
   const pid = String(req.pid);
   const data = Object.assign({}, req.data || {});
-  const t = new Date().toISOString();
+  const t = durable ? durable.created_at : new Date().toISOString();
 
   data.pid = pid;
   data.updated_at = t;
@@ -290,14 +374,13 @@ function save_(req) {
 
     // 철회한 응답이 늦게 도착한 요청으로 복구되지 않도록 합니다.
     if (status === 'withdrawn') {
-      setStatus_(pid, 'withdrawn');
       purgeLog_(pid);
 
       if (typeof purgeBehavior_ === 'function') {
         purgeBehavior_(pid);
       }
 
-      return { ok: true, status: 'withdrawn' };
+      return { ok: true, status: 'withdrawn', sync_status: 'withdrawn' };
     }
 
     // Reject new answers for a terminal attempt; allow withdrawal.
@@ -342,7 +425,7 @@ function save_(req) {
       ? sh.getRange(rowNum, completedIndex + 1).getValues()[0][0]
       : '';
 
-    data.completed_at = completedAt || t;
+    data.completed_at = completedAt || (durable && durable.completed_at) || t;
   } else {
     delete data.completed_at;
   }
@@ -387,10 +470,6 @@ function save_(req) {
 
   sh.getRange(rowNum, 1, 1, headers.length).setValues([row]);
 
-  if (data.status) {
-    setStatus_(pid, withdrawn ? 'withdrawn' : data.status);
-  }
-
   if (withdrawn) {
     purgeLog_(pid);
 
@@ -403,7 +482,8 @@ function save_(req) {
 
   return {
     ok: true,
-    status: row[headers.indexOf('status')]
+    status: row[headers.indexOf('status')],
+    sync_status: data.status ? row[headers.indexOf('status')] : null
   };
 }
 

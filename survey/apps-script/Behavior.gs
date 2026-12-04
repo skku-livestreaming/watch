@@ -70,19 +70,47 @@ function behaviorSheet_(){
 }
 
 function syncBehaviorMeasures() {
-  // One bounded page per run; a failed run never advances the cursor.
-  const lock = LockService.getScriptLock();
-  if (!lock.tryLock(1000)) return {ok:false, busy:true};
+  const started = Date.now();
+  trace_('behavior_sync', 'start', started);
   try {
     const props = PropertiesService.getScriptProperties();
     const cursor = props.getProperty('BEHAVIOR_EVENT_CURSOR') || '0';
+    // Fetch outside the sheet lock. A stalled remote request cannot block saves.
     const events = supabaseRead_('events?select=id,session_id,data&type=eq.leave&id=gt.' +
       encodeURIComponent(cursor) + '&order=id.asc&limit=100');
     if (!events.length) return {ok:true, processed:0};
     const ids = [...new Set(events.map(e => e.session_id))];
-    const sessions = supabaseRead_('sessions?select=id,pid,condition,started_at&id=in.(' + ids.join(',') + ')');
+    const sessions = behaviorSessions_(ids);
     const byId = {};
     sessions.forEach(s => { byId[s.id] = s; });
+    return withSheetLock_('behavior_write', () => {
+      // Another sync may finish while we fetch. Only one snapshot can commit.
+      if ((props.getProperty('BEHAVIOR_EVENT_CURSOR') || '0') !== cursor)
+        return {ok:false, busy:true};
+      return writeBehaviorBatch_(events, byId, props);
+    });
+  } catch (err) {
+    trace_('behavior_sync', err.code === 'busy' ? 'busy' : 'error', started);
+    if (err.code === 'busy') return {ok:false, busy:true};
+    throw err;
+  } finally { trace_('behavior_sync', 'end', started); }
+}
+
+function behaviorSessions_(ids) {
+  const sessions = [];
+  // 20 UUIDs are well below UrlFetchApp's 2,082-character URL limit,
+  // including the Supabase host, selected columns and URL escaping.
+  for (let start = 0; start < ids.length; start += 20) {
+    const group = ids.slice(start, start + 20);
+    if (group.some(id => !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)))
+      throw new Error('Invalid behavior session ID.');
+    sessions.push(...supabaseRead_('sessions?select=id,pid,condition,started_at&id=in.(' + group.join(',') + ')'));
+  }
+  return sessions;
+}
+
+// Called only inside the shared sheet lock, including withdrawal checks.
+function writeBehaviorBatch_(events, byId, props) {
     const responses = sheet_(SH_RESP, ['pid', 'created_at', 'updated_at', 'status']).getDataRange().getValues();
     const rh = index_(responses[0]);
     const withdrawn = new Set(responses.slice(1).filter(r => r[rh.status] === 'withdrawn').map(r => String(r[rh.pid])));
@@ -123,9 +151,11 @@ function syncBehaviorMeasures() {
       while (j < headers.length && BEHAVIOR_HEADERS.includes(headers[j])) j++;
       sh.getRange(2,start + 1,kept.length,j - start).setValues(kept.map(r => r.slice(start,j)));
     }
+    // Flush before advancing the cursor: even a deferred sheet write failure
+    // must leave this batch available for an idempotent retry.
+    SpreadsheetApp.flush();
     props.setProperty('BEHAVIOR_EVENT_CURSOR', String(events[events.length - 1].id));
     return {ok:true, processed:events.length, sessions:kept.length};
-  } finally { lock.releaseLock(); }
 }
 
 function purgeBehavior_(pid) {

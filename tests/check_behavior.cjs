@@ -55,6 +55,9 @@ const sheets = {};
 const props = new Map([['SUPABASE_URL','https://example.supabase.co'], ['SUPABASE_SERVICE_ROLE_KEY','server-test-key'], ['SPREADSHEET_ID','test-sheet-id']]);
 const rpcCalls=[], mockAssignments=new Map();
 let failCursor = false, failNetwork = false, lockReleased = 0;
+let lockHeld = false, lockAvailable = true, networkHook = null, failFlush = false;
+let sessionReads = [], failSessionRead = 0;
+const diagnostics = [];
 const sessions = Array.from({length:500}, (_,i) => ({
   id:`00000000-0000-4000-8000-${String(i).padStart(12,'0')}`, pid:`P${i}`,
   condition:{code:'t8',cong:'half',label:'mixed',ratio:50,stimulus_version:'test'}, started_at:'2026-11-13'
@@ -64,21 +67,30 @@ const events = sessions.map((s,i) => ({id:i+1,session_id:s.id,data:{
   subscribed:false,polls:[{submitted:true,shown_by_identity:{ai:{cong:5,incong:5},human:{cong:5,incong:5}}}]
 }}));
 const ctx = vm.createContext({
-  console,
+  console:{log:line=>diagnostics.push(JSON.parse(line))},
+  ContentService:{MimeType:{JSON:'application/json'},createTextOutput:text=>({text,setMimeType(){return this;}})},
   SpreadsheetApp:{openById:id=>{
     assert.equal(id,'test-sheet-id');
     return {getSheetByName:n=>sheets[n],insertSheet:n=>(sheets[n]=new Sheet())};
-  }},
+  },flush:()=>{if(failFlush){failFlush=false;throw new Error('flush failed');}}},
   PropertiesService:{getScriptProperties:()=>({
     getProperty:k=>props.get(k), setProperty:(k,v)=>{
       if (failCursor) { failCursor=false; throw new Error('cursor failed'); }
       props.set(k,v);
     }
   })},
-  LockService:{getScriptLock:()=>({tryLock:()=>true,releaseLock:()=>lockReleased++})},
+  LockService:{getScriptLock:()=>({tryLock:wait=>{
+    assert(wait<=5000, 'Busy requests must return promptly');
+    if(!lockAvailable || lockHeld) return false;
+    lockHeld=true;return true;
+  },releaseLock:()=>{assert(lockHeld);lockHeld=false;lockReleased++;}})},
   UrlFetchApp:{fetch:(url,options={})=>{
+    assert(!lockHeld, 'Remote requests must never hold the shared sheet lock');
+    assert(url.length<=2000, 'Reproduces the Apps Script URL length limit');
+    assert.equal(options.timeoutSeconds,15);
     if (failNetwork) throw new Error('offline');
     const u = new URL(url);
+    if(networkHook){const hook=networkHook;networkHook=null;hook(u);}
     if(u.pathname.includes('/rpc/')){
       const body=JSON.parse(options.payload);rpcCalls.push({name:u.pathname.split('/').pop(),body});
       let result=mockAssignments.get(body.p_pid) || {ok:true,found:false};
@@ -90,9 +102,21 @@ const ctx = vm.createContext({
           mockAssignments.set(body.p_pid,result);
         }else result={...result,existing:true};
       }else if(u.pathname.endsWith('/set_condition_status') && result.found){
-        result={...result,status:body.p_status};mockAssignments.set(body.p_pid,result);
+        const rank={consented:1,assigned:2,stimulus:3,returned:4,complete:5};
+        const previous=result.status;
+        const next=previous==='withdrawn' || (body.p_status!=='withdrawn' &&
+          (['complete','screened','attention_fail','technical'].includes(previous) ||
+           (rank[body.p_status]||99)<(rank[previous]||0))) ? previous : body.p_status;
+        result={...result,status:next,updated_at:new Date(Date.UTC(2026,10,13,0,0,rpcCalls.length)).toISOString()};
+        mockAssignments.set(body.p_pid,result);
       }
       return {getResponseCode:()=>200,getContentText:()=>JSON.stringify(result)};
+    }
+    if(u.pathname.endsWith('/sessions')){
+      const ids=u.searchParams.get('id').slice(4,-1).split(',');
+      assert(ids.length<=20);
+      sessionReads.push(ids);
+      if(failSessionRead && sessionReads.length===failSessionRead) throw new Error('session chunk failed');
     }
     const result = u.pathname.endsWith('/events')
       ? events.filter(e => e.id > Number(u.searchParams.get('id').slice(3))).slice(0,100)
@@ -103,7 +127,15 @@ const ctx = vm.createContext({
 for (const file of ['Code.gs','Behavior.gs'])
   vm.runInContext(fs.readFileSync(path.join(__dirname,'../survey/apps-script',file),'utf8'),ctx);
 const run = code => vm.runInContext(code,ctx);
+failSessionRead=2;
+assert.throws(()=>run('syncBehaviorMeasures()'),/Supabase request failed/);
+assert.equal(props.get('BEHAVIOR_EVENT_CURSOR'),undefined);
+assert.equal(sheets.behavior,undefined, 'Do not write incomplete session batches');
+assert(!lockHeld);
+failSessionRead=0;sessionReads=[];
 for (let i=0;i<5;i++) assert.equal(run('syncBehaviorMeasures().processed'),100);
+assert.equal(sessionReads.length,25);
+assert.equal(new Set(sessionReads.flat()).size,500);
 assert.equal(sheets.behavior.getLastRow(),501);
 assert.equal(props.get('BEHAVIOR_EVENT_CURSOR'),'500');
 const headers = sheets.behavior.data[0];
@@ -136,9 +168,9 @@ events.push({...events[0],id:503});
 run('syncBehaviorMeasures()');
 assert(!sheets.behavior.data.some(r=>r[1]==='P0'));
 failNetwork = true;
-assert.throws(()=>run('syncBehaviorMeasures()'),/offline/);
+assert.throws(()=>run('syncBehaviorMeasures()'),/Supabase request failed/);
 assert.equal(props.get('BEHAVIOR_EVENT_CURSOR'),'503');
-assert(lockReleased >= 10);
+assert(!lockHeld, 'Failures must not leak a sheet lock');
 assert.equal(run("cell_('=SUM(A1:A2)')"),"'=SUM(A1:A2)");
 props.set('SUPABASE_SERVICE_ROLE_KEY','sb_publishable_test');
 assert.throws(()=>run("supabaseRead_('sessions?select=id')"),/server-side/);
@@ -260,6 +292,67 @@ assert.equal(nameField({nickname:{invalid:true}}),'You');
 assert.equal(nameField({}),'');
 assert.equal(nameField({nickname:'=SUM(A1:A2)'}),"'=SUM(A1:A2)");
 console.log('PASS: nickname is saved separately from PID, event names override stale session names, legacy names stay blank, formulas are escaped and withdrawal clears names');
+
+// An unrelated participant can save while another request is waiting on RPC.
+networkHook=()=>{
+  const reply=JSON.parse(run("doPost({postData:{contents:JSON.stringify({action:'save',pid:'DURING_RPC',data:{answer:'saved while remote request waits'}})}})").text);
+  assert(reply.ok);
+};
+run("save_({pid:'REAL_RPC',data:{status:'complete'}})");
+assert.equal(sheets.responses.data.find(r=>r[0]==='DURING_RPC')[sheets.responses.data[0].indexOf('answer')],
+  'saved while remote request waits');
+
+failNetwork=true;
+const failedReply=JSON.parse(run("doPost({postData:{contents:JSON.stringify({action:'save',pid:'REAL_RPC',data:{status:'complete',answer:'retained after RPC failure'}})}})").text);
+assert.equal(failedReply.ok,false, 'Do not acknowledge remote status failure as success');
+assert(!lockHeld);
+failNetwork=false;
+const retryReply=JSON.parse(run("doPost({postData:{contents:JSON.stringify({action:'save',pid:'REAL_RPC',data:{status:'complete',answer:'retained after RPC failure'}})}})").text);
+assert.equal(retryReply.status,'complete');
+assert.equal(sheets.responses.data.filter(r=>r[0]==='REAL_RPC').length,1);
+
+// A withdrawal arriving during behavior fetch must be seen at commit time.
+events.push({...events[1],id:506});
+networkHook=()=>run("save_({pid:'P2',data:{status:'withdrawn',withdraw:'yes'}})");
+assert.equal(run('syncBehaviorMeasures().processed'),1);
+assert(!sheets.behavior.data.some(r=>r[sheets.behavior.data[0].indexOf('pid')]==='P2'));
+
+// Two overlapping fetches cannot advance an obsolete cursor snapshot.
+events.push({...events[2],id:507});
+networkHook=()=>assert.equal(run('syncBehaviorMeasures().processed'),1);
+assert.equal(run('syncBehaviorMeasures().busy'),true);
+assert.equal(props.get('BEHAVIOR_EVENT_CURSOR'),'507');
+
+// Flush failures leave the cursor unchanged and a retry repairs the batch.
+events.push({...events[2],id:508});
+failFlush=true;
+assert.throws(()=>run('syncBehaviorMeasures()'),/flush failed/);
+assert.equal(props.get('BEHAVIOR_EVENT_CURSOR'),'507');
+assert.equal(run('syncBehaviorMeasures().processed'),1);
+assert.equal(props.get('BEHAVIOR_EVENT_CURSOR'),'508');
+
+// Returning busy is retryable and never acknowledges an unsaved response.
+lockAvailable=false;
+const busyReply=JSON.parse(run("doPost({postData:{contents:JSON.stringify({action:'save',pid:'BUSY_SAVE',data:{status:'complete'}})}})").text);
+assert.equal(busyReply.ok,false);
+assert.equal(busyReply.error,'busy');
+assert(!sheets.responses.data.some(r=>r[0]==='BUSY_SAVE'));
+events.push({...events[3],id:509});
+assert.equal(run('syncBehaviorMeasures().busy'),true);
+assert.equal(props.get('BEHAVIOR_EVENT_CURSOR'),'508');
+lockAvailable=true;
+assert.equal(run('syncBehaviorMeasures().processed'),1);
+
+// A late RPC response cannot overwrite a newer completion/withdrawal mirror.
+const current=mockAssignments.get('REAL_RPC');
+ctx.staleAssignment={...current,status:'assigned',updated_at:'2026-11-12T00:00:00Z'};
+run("mirrorAssignment_('REAL_RPC',staleAssignment)");
+assert.equal(sheets.assignments.data.find(r=>r[0]==='REAL_RPC')[5],'complete');
+assert(!lockHeld);
+assert(diagnostics.some(d=>d.event==='lock_busy'));
+assert(diagnostics.some(d=>d.stage==='supabase:rpc/set_condition_status'));
+assert(!JSON.stringify(diagnostics).includes('DURING_RPC'));
+console.log('PASS: short bounded URL chunks, remote timeout, unlocked RPCs, concurrent withdrawal, overlapping sync snapshots, flush failure, retryable lock contention, stale mirror protection and safe execution diagnostics');
 
 props.delete('SPREADSHEET_ID');
 assert.throws(()=>run("sheet_('responses',['pid'])"),/Configure SPREADSHEET_ID/);
