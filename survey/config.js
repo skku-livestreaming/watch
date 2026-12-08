@@ -80,6 +80,9 @@ window.SURVEY_CONFIG = {
     screenedOut: '',           // 선별 문항을 없애서 안 씀 (본조사 프로젝트에는 선별 탈락 분기 없음)
     // 방송 중 투표 안 함 → 부분 보상으로 종료 (NO_VOTE_EXIT). Partial complete 분기 'Did not vote': 6분, NO_VOTE_PAY($0.78), 최대 60명
     noVote: 'https://connect.cloudresearch.com/participant/project/80D1FF30AC/complete',
+    // 디브리핑에서 데이터 철회한 참가자. Partial complete 분기 'Withdrew data'($1.67 전액)로 보내서 Connect 완료 인원에 안 들어가게 함
+    // (DB 배정 인원에서도 빠지므로 그 자리는 새 참가자가 채움). 비워 두면 예전처럼 complete 주소로 보냄
+    withdrawn: '',
     attentionFail: '',         // 주의 점검 탈락 (ATTENTION.action이 'end'일 때만)
     full: ''                   // 모든 셀 마감
   },
