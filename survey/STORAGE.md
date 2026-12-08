@@ -48,7 +48,7 @@ Google 시트와 Apps Script 웹 앱 배포 주소가 준비되어 `config.js`�
 |---|---|---|---|---|
 | Default (완료) | `https://connect.cloudresearch.com/participant/project/81EDD2E3E3/complete` | `81EDD2E3E3` | Manual review, $1.67. 14일이 지나면 자동 승인 | `config.js` → `REDIRECTS.complete` |
 | Did not vote (방송 중 투표 안 함) | `https://connect.cloudresearch.com/participant/project/80D1FF30AC/complete` | `80D1FF30AC` | Partial complete: **$0.78 (6분)**, 최대 **60명** | `config.js` → `REDIRECTS.noVote` |
-| Withdrew data (디브리핑에서 데이터 철회, 사람 셀 추가 모집부터) | 추가 모집 클론에서 받을 예정 | | Partial complete: **$1.67 (전액)**. 완료 인원에 안 들어가서 철회자 자리를 새 참가자가 채움 | `config.js` → `REDIRECTS.withdrawn` (비면 `complete`로 보냄) |
+| Withdrew data (디브리핑에서 데이터 철회, 사람 셀 추가 모집부터) | `https://connect.cloudresearch.com/participant/project/C2AB8E7C48/complete` | `C2AB8E7C48` | Partial complete: **$1.67 (전액)**. 완료 인원에 안 들어가서 철회자 자리를 새 참가자가 채움 | `config.js` → `REDIRECTS.withdrawn` (비면 `complete`로 보냄) |
 
 ### 파일럿 프로젝트 (Online Media Experiences Survey, 2026-11, 종료)
 
