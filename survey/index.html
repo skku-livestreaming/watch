@@ -296,7 +296,7 @@ if (DEBUG) C.API_URL = '';
 if (PILOT){
   // Researcher storage checks use real APIs with reserved test IDs. Never
   // substitute unfinished recruitment information or send Connect completion.
-  C.REDIRECTS = {complete:'',screenedOut:'',attentionFail:'',full:'',noVote:''};
+  C.REDIRECTS = {complete:'',screenedOut:'',attentionFail:'',full:'',noVote:'',withdrawn:''};
   C.COMPLETION_CODE = '';
   C.CONSENT = {
     title:'Researcher storage test',
@@ -457,6 +457,7 @@ function deploymentIssues(){
   if (!secure(RESEARCH_API_URL)) issues.push('Set the HTTPS survey API URL.');
   if (!PILOT && !secure(C.REDIRECTS.complete) && !String(C.COMPLETION_CODE || '').trim()) issues.push('Set a completion URL or code.');
   if (!PILOT && C.REDIRECTS.complete && !secure(C.REDIRECTS.complete)) issues.push('The completion URL must use HTTPS.');
+  if (!PILOT && C.REDIRECTS.withdrawn && !secure(C.REDIRECTS.withdrawn)) issues.push('The withdrawal URL (REDIRECTS.withdrawn) must use HTTPS.');
   if (!PILOT && C.NO_VOTE_EXIT && !secure(C.REDIRECTS.noVote)) issues.push('Set the partial-payment URL for participants who did not vote (REDIRECTS.noVote).');
   if (!PILOT && /\[(?:N|Amount|XXXX|Researcher name|email)\]/.test(JSON.stringify([C.CONSENT,C.DEBRIEF])))
     issues.push('Complete the consent and debriefing information.');
@@ -1528,8 +1529,9 @@ async function viewDone(){
     <p>Test ID: <span class="code">${esc(S.pid)}</span></p>
     <p>Stimulus session: <span class="code">${esc(S.meta.stim_session_id || 'Not available')}</span></p>
     <p class="note">Check the responses and behavior sheets using this session ID. Behavior sync runs every five minutes.</p>`,true);
-  const url = C.REDIRECTS.complete;
   const withdrawn = S.meta.withdraw === 'yes';
+  // 철회자는 REDIRECTS.withdrawn(전액 부분 완료 분기)이 있으면 그쪽으로, 없으면 완료 주소로 보냄
+  const url = (withdrawn && C.REDIRECTS.withdrawn) || C.REDIRECTS.complete;
   const savedText = withdrawn ? 'Your data withdrawal has been recorded.' : T.doneSaved;
   if (url) return redirectTo(url, withdrawn ? savedText + ' Redirecting you to CloudResearch…' : T.doneRedirect);
   if (!C.COMPLETION_CODE) return doneCard(T.doneTitle, `<p>${savedText}</p>`, true);
